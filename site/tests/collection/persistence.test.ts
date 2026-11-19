@@ -20,6 +20,20 @@ it('persists_hourly_forecast_across_reopen_using_the_existing_collection',async(
  expect(readSavedDashboard(repo,at).forecast.data?.hours).toEqual([{at:'2026-10-15T22:00:00.000Z',temperatureC:22,rainMm:0,rainProbabilityPct:30,code:3}]);expect(fetcher).toHaveBeenCalledTimes(2);repo.close();
 });
 function provider(stationPayload:unknown=raw){return vi.fn(async(input:RequestInfo|URL)=>String(input).includes('defesacivil')?Response.json(stationPayload):Response.json(weather));}
+it('persists station timestamps without an offset as Brasília time',async()=>{
+ const repo=new MonitorRepository(path());
+ try{
+  const payload=structuredClone(raw);
+  for(const station of payload.data.tags_data.qualle_meteorologia){
+   station.timestamp='2026-10-15T18:20:00.000';
+  }
+  expect(await collectScheduledSlot(repo,at,provider(payload))).toMatchObject({status:'ok',stations:2});
+  expect(readSavedDashboard(repo,at).stations.data?.map(station=>station.reportedAt))
+   .toEqual(['2026-10-15T21:20:00.000Z','2026-10-15T21:20:00.000Z']);
+ }finally{
+  repo.close();
+ }
+});
 it('starts_30_minute_windows_at_05_and_35',()=>{expect(stationCycleStart(new Date('2026-10-15T17:04:59Z')).toISOString()).toBe('2026-10-15T16:35:00.000Z');expect(nextStationRefresh(new Date('2026-10-15T17:05:00Z')).toISOString()).toBe('2026-10-15T17:35:00.000Z');});
 it('persists_readings_forecast_zero_and_history_across_reopen',async()=>{const file=path();let repo=new MonitorRepository(file);await collectScheduledSlot(repo,at,provider());repo.close();repo=new MonitorRepository(file,{readonly:true});const data=readSavedDashboard(repo,at);expect(data.stations.data?.map(s=>s.name)).toEqual(['Rua Indaial','Parque Central']);expect(data.stations.data?.[0].rainMm['1']).toBe(0);expect(data.forecast.data?.days).toHaveLength(7);expect(readSavedHistory(repo,24,at).data?.length).toBe(1);repo.close();});
 it('48_slots_make_exactly_48_DC_calls_even_after_restart_or_duplicate_invocation',async()=>{const file=path();let repo=new MonitorRepository(file);const fetcher=provider();for(let n=0;n<48;n++){const now=new Date(Date.UTC(2026,9,15,3,5)+n*1800000);await collectScheduledSlot(repo,now,fetcher);await collectScheduledSlot(repo,now,fetcher);if(n===23){repo.close();repo=new MonitorRepository(file);}}expect(fetcher.mock.calls.filter(([u])=>String(u).includes('defesacivil'))).toHaveLength(48);expect(repo.runs()).toHaveLength(48);repo.close();});

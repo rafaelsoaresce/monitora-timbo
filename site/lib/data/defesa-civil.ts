@@ -1,9 +1,17 @@
+import {STATIONS_QUERY} from './defesa-civil-query.ts';
 import type {StationReading,StationCode,RainPeriod} from './types.ts';
 export const GRAPHQL_URL='https://monitoramento.defesacivil.sc.gov.br/graphql';
 export function record(v:unknown):Record<string,unknown>{return v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};}
 export function at(v:unknown,...keys:string[]):unknown{return keys.reduce((value,key)=>record(value)[key],v);}
 export function finite(v:unknown):number|null{return typeof v==='number'&&Number.isFinite(v)?v:null;}
-export function iso(v:unknown):string|null{return typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v))?new Date(v).toISOString():null;}
+export function iso(v:unknown):string|null{
+ if(typeof v!=='string')return null;
+ // Sem offset, as estações de SC reportam a hora local de Brasília (UTC-03:00).
+ const timestamp=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(v)?v+'-03:00':v;
+ if(!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d\d:\d\d)$/.test(timestamp))return null;
+ const millis=Date.parse(timestamp);
+ return Number.isFinite(millis)?new Date(millis).toISOString():null;
+}
 function metric(group:unknown,tag:unknown,unit:string):number|null{
  if(at(group,'homologacao','relacao','valido','value')===false||at(tag,'show','value')===false)return null;
  const supplied=at(tag,'unit','value');
@@ -24,9 +32,7 @@ export function normalizeStations(raw:unknown):StationReading[]{
  }
  if(!result.length)throw new Error('Estações indisponíveis');return result;
 }
-const tag='{ value show { value } unit { value } }';
-const valid='homologacao { relacao { valido { value } } }';
-export const STATIONS_QUERY=`query Tags_data { tags_data(clients: ["secretaria-de-defesa-civil"]) { qualle_meteorologia { codigo show timestamp data { rio { rio_nivel ${tag} ${valid} } chuva { acumulado { h001 ${tag} h024 ${tag} h048 ${tag} h072 ${tag} h168 ${tag} } ${valid} } temperatura { atual ${tag} ${valid} } senstermica { atual ${tag} ${valid} } umidade { atual ${tag} ${valid} } vento { velocidade_media ${tag} ${valid} } } } } }`;
+export {STATIONS_QUERY};
 export async function queryOfficial(query:string,variables:Record<string,unknown>={},fetcher:typeof fetch=fetch):Promise<unknown>{
  const r=await fetcher(GRAPHQL_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query,variables}),redirect:'error',signal:AbortSignal.timeout(10000)});
  if(!r.ok)throw new Error('Fonte oficial indisponível');return r.json();
