@@ -23,7 +23,7 @@ export async function collectInitialIfClean(repo:MonitorRepository,now:Date,fetc
 async function collectReservedSlot(repo:MonitorRepository,slot:Date,now:Date,fetcher:typeof fetch){
  const results=await Promise.allSettled([fetchStations(fetcher),fetchForecast(now,fetcher)]);
  let stations:StationReading[]=[];
- if(results[0].status==='fulfilled')stations=results[0].value.filter(s=>s.reportedAt&&Date.parse(s.reportedAt)<=+now+300000&&[s.riverM,s.temperatureC,...Object.values(s.rainMm)].some(v=>v!==null));
+ if(results[0].status==='fulfilled')stations=results[0].value.filter(s=>s.reportedAt&&Date.parse(s.reportedAt)<=+now+300000&&[s.riverM,s.temperatureC,s.feelsLikeC,...Object.values(s.rainMm)].some(v=>v!==null));
  const forecast=results[1].status==='fulfilled'?results[1].value:null;
  const stationsStatus=stations.length===2?'ok':stations.length?'partial':'error';
  repo.finish(slot,now,{stations,forecast,stationsStatus,forecastStatus:forecast?'ok':'error'});

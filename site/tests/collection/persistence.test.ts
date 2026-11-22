@@ -2,6 +2,7 @@ import {afterEach,it,expect,vi} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
 import raw from '../fixtures/stations.json';
 import weather from '../fixtures/forecast.json';
 import {MonitorRepository} from '../../lib/data/repository';
@@ -47,3 +48,59 @@ it('new_slot_deduplicates_identical_measurement_and_readers_cannot_write',async(
 it('clean_database_bootstraps_once_and_reserves_next_slot',async()=>{const {collectInitialIfClean}=await import('../../lib/collection/collector');const file=path();let repo=new MonitorRepository(file);const fetcher=provider();const now=new Date('2026-10-15T21:20:00Z');await collectInitialIfClean(repo,now,fetcher);expect(fetcher.mock.calls.filter(([u])=>String(u).includes('defesacivil'))).toHaveLength(1);expect(readSavedDashboard(repo,now).stations.data).toHaveLength(2);repo.close();repo=new MonitorRepository(file);await collectInitialIfClean(repo,new Date(+now+60000),fetcher);await collectScheduledSlot(repo,new Date('2026-10-15T21:35:00Z'),fetcher);expect(fetcher.mock.calls.filter(([u])=>String(u).includes('defesacivil'))).toHaveLength(1);repo.close();});
 it('failed_bootstrap_is_not_repeated_on_restart_even_without_measurements',async()=>{const {collectInitialIfClean}=await import('../../lib/collection/collector');const repo=new MonitorRepository(path());const fail=vi.fn(async()=>{throw Error('offline')});await collectInitialIfClean(repo,at,fail);await collectInitialIfClean(repo,new Date(+at+60000),fail);expect(fail).toHaveBeenCalledTimes(2);repo.close();});
 it('bootstrap_plus_first_full_day_still_never_exceeds_48_DC_calls',async()=>{const {collectInitialIfClean}=await import('../../lib/collection/collector');const repo=new MonitorRepository(path());const fetcher=provider();await collectInitialIfClean(repo,new Date('2026-10-15T00:00:00-03:00'),fetcher);for(let n=0;n<48;n++)await collectScheduledSlot(repo,new Date(Date.UTC(2026,9,15,3,5)+n*1800000),fetcher);expect(fetcher.mock.calls.filter(([u])=>String(u).includes('defesacivil'))).toHaveLength(48);repo.close();});
+
+it('keeps current estimates in the forecast when official temperatures are missing or return',async()=>{
+ const file=path();
+ const repo=new MonitorRepository(file);
+ try{
+  const stations=raw.data.tags_data.qualle_meteorologia;
+  const withoutTemperatures={data:{tags_data:{qualle_meteorologia:stations.map(station=>({
+   ...station,data:{...station.data,temperatura:null,senstermica:null},
+  }))}}};
+  const forecast={...weather,current_units:{temperature_2m:'°C',apparent_temperature:'°C'},
+   current:{time:'2026-10-15T21:30:00Z',weather_code:1,temperature_2m:20,apparent_temperature:18}};
+  const next=new Date(+at+1800000);
+  let stationPayload:unknown=withoutTemperatures;
+  const fetcher=vi.fn(async(input:RequestInfo|URL)=>Response.json(
+   String(input).includes('defesacivil')?stationPayload:forecast,
+  ));
+  await collectScheduledSlot(repo,at,fetcher);
+  const first=readSavedDashboard(repo,at);
+  expect(first.stations.data?.[1]).toMatchObject({temperatureC:null,feelsLikeC:null});
+  expect(first.forecast.data?.current).toMatchObject({temperatureC:20,feelsLikeC:18});
+  stationPayload=raw;
+  await collectScheduledSlot(repo,next,fetcher);
+  const second=readSavedDashboard(repo,next);
+  expect(second.stations.data?.[1]).toMatchObject({temperatureC:25,feelsLikeC:27.100000381469727});
+  expect(second.forecast.data?.current).toMatchObject({temperatureC:20,feelsLikeC:18});
+  expect(fetcher).toHaveBeenCalledTimes(4);
+
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{
+   const history=db.prepare('SELECT payload FROM station_readings WHERE code = ? ORDER BY collected_at')
+    .all('DCSC-00034').map(row=>JSON.parse(String(row.payload)));
+   expect(history).toMatchObject([
+    {temperatureC:null,feelsLikeC:null},
+    {temperatureC:25,feelsLikeC:27.100000381469727},
+   ]);
+  }finally{
+   db.close();
+  }
+ }finally{
+  repo.close();
+ }
+});
+
+it('collects a station when apparent temperature is its only usable reading',async()=>{
+ const repo=new MonitorRepository(path());
+ try{
+  const station=raw.data.tags_data.qualle_meteorologia[1];
+  const payload={data:{tags_data:{qualle_meteorologia:[{...station,data:{senstermica:station.data.senstermica}}]}}};
+  await collectScheduledSlot(repo,at,provider(payload));
+  expect(readSavedDashboard(repo,at).stations.data?.[0]).toMatchObject({
+   code:'DCSC-00034',temperatureC:null,feelsLikeC:27.100000381469727,
+  });
+ }finally{
+  repo.close();
+ }
+});
